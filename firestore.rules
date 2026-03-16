@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function userExists(uid) {
+      return exists(userPath(uid));
+    }
+
+    function userExistsAfter(uid) {
+      return existsAfter(userPath(uid));
+    }
+
+    function currentUserData() {
+      return get(userPath(request.auth.uid)).data;
+    }
+
+    function currentUserDataAfter() {
+      return getAfter(userPath(request.auth.uid)).data;
+    }
+
+    function currentRole() {
+      return signedIn() && userExists(request.auth.uid)
+          ? currentUserData().role
+          : null;
+    }
+
+    function currentRoleAfter() {
+      return signedIn() && userExistsAfter(request.auth.uid)
+          ? currentUserDataAfter().role
+          : null;
+    }
+
+    function isAdmin() {
+      return signedIn() && (
+        request.auth.token.email == 'admin@investiq.com' ||
+        currentRole() == 'admin'
+      );
+    }
+
+    function isOwner(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
+    function isApprovedCompany(uid) {
+      return exists(/databases/$(database)/documents/companies/$(uid)) &&
+          get(/databases/$(database)/documents/companies/$(uid)).data.status == 'approved';
+    }
+
+    match /users/{uid} {
+      allow read: if isAdmin() || isOwner(uid);
+
+      allow create: if isAdmin() && request.resource.data.role == 'admin'
+          || isOwner(uid) &&
+            request.resource.data.uid == request.auth.uid &&
+            request.resource.data.role in ['user', 'company'];
+
+      allow update: if isAdmin()
+          || isOwner(uid) &&
+            request.resource.data.uid == resource.data.uid &&
+            request.resource.data.email == resource.data.email &&
+            request.resource.data.role == resource.data.role &&
+            request.resource.data.createdAt == resource.data.createdAt;
+
+      allow delete: if isAdmin();
+    }
+
+    match /company_requests/{requestId} {
+      allow read: if isAdmin() || isOwner(requestId);
+
+      allow create: if isOwner(requestId) &&
+          request.resource.data.requestId == request.auth.uid &&
+          request.resource.data.status == 'pending';
+
+      allow update: if isAdmin() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status',
+          ]);
+
+      allow delete: if isAdmin();
+    }
+
+    match /companies/{companyId} {
+      allow read: if signedIn();
+
+      allow create: if (isAdmin() &&
+            request.resource.data.uid == companyId)
+          || (currentRoleAfter() == 'company' &&
+            request.resource.data.uid == request.auth.uid &&
+            request.resource.data.status == 'pending' &&
+            request.resource.data.approved_at == null &&
+            companyId == request.auth.uid);
+
+      allow update, delete: if isAdmin();
+    }
+
+    match /stocks/{stockId} {
+      allow read: if signedIn();
+
+      allow create: if isAdmin()
+          || currentRole() == 'company' &&
+            request.resource.data.companyId == request.auth.uid &&
+            isApprovedCompany(request.auth.uid);
+
+      allow update, delete: if isAdmin()
+          || currentRole() == 'company' &&
+            resource.data.companyId == request.auth.uid;
+    }
+
+    match /portfolios/{portfolioId} {
+      allow read: if isAdmin()
+          || signedIn() &&
+            resource.data.user_id == request.auth.uid;
+
+      allow create: if isAdmin()
+          || currentRole() == 'user' &&
+            request.resource.data.user_id == request.auth.uid;
+
+      allow update: if isAdmin()
+          || currentRole() == 'user' &&
+            resource.data.user_id == request.auth.uid &&
+            request.resource.data.user_id == resource.data.user_id;
+
+      allow delete: if isAdmin()
+          || currentRole() == 'user' &&
+            resource.data.user_id == request.auth.uid;
+    }
+
+    match /transactions/{transactionId} {
+      allow read: if isAdmin()
+          || signedIn() &&
+            resource.data.user_id == request.auth.uid;
+
+      allow create: if isAdmin()
+          || currentRole() == 'user' &&
+            request.resource.data.user_id == request.auth.uid &&
+            request.resource.data.type in ['buy', 'sell'] &&
+            request.resource.data.keys().hasAll([
+              'user_id',
+              'stock_id',
+              'stock_symbol',
+              'stock_name',
+              'quantity',
+              'price',
+              'type',
+              'total_amount',
+              'timestamp',
+              'created_at',
+            ]);
+
+      allow update, delete: if isAdmin();
+    }
+
+    match /price_alerts/{alertId} {
+      allow read: if isAdmin()
+          || signedIn() &&
+            resource.data.user_id == request.auth.uid;
+
+      allow create: if isAdmin()
+          || currentRole() == 'user' &&
+            request.resource.data.user_id == request.auth.uid &&
+            request.resource.data.triggered == false &&
+            request.resource.data.keys().hasAll([
+              'user_id',
+              'stock_symbol',
+              'stock_name',
+              'target_price',
+              'triggered',
+              'created_at',
+            ]);
+
+      allow update: if isAdmin()
+          || currentRole() == 'user' &&
+            resource.data.user_id == request.auth.uid &&
+            request.resource.data.user_id == resource.data.user_id &&
+            request.resource.data.stock_symbol == resource.data.stock_symbol &&
+            request.resource.data.stock_name == resource.data.stock_name &&
+            request.resource.data.target_price == resource.data.target_price &&
+            request.resource.data.created_at == resource.data.created_at &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'triggered',
+              'triggered_at',
+            ]);
+
+      allow delete: if isAdmin()
+          || currentRole() == 'user' &&
+            resource.data.user_id == request.auth.uid;
+    }
+
+    match /company_reports/{reportId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+
+    match /company_review_reports/{reportId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+
+    match /stock_publish_reports/{reportId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin()
+          || currentRole() == 'company' &&
+            request.resource.data.company_id == request.auth.uid &&
+            isApprovedCompany(request.auth.uid);
+
+      allow update, delete: if isAdmin();
+    }
+
+    match /user_activity_reports/{activityId} {
+      allow read: if isAdmin();
+
+      allow create: if signedIn() &&
+          request.resource.data.user_id == request.auth.uid &&
+          request.resource.data.activity_type in ['account_created', 'login'];
+
+      allow update, delete: if isAdmin();
+    }
+
+    match /admin_user_actions/{actionId} {
+      allow read, create, update, delete: if isAdmin();
+    }
+  }
+}
